@@ -4,6 +4,25 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.1] - 2026-11-30
+
+Found in the first production deployment: a report-only run where 149 of 326
+guests could not be read (`403 Authorization_RequestDenied`, managed identity
+tokens cached from before the Graph app roles were assigned) ended as
+**Succeeded**.
+
+### Fixed
+
+- **A run that did not fully work was reported as Succeeded.** Per-item errors, guests still throttled after the final retry and guests that were never evaluated only showed up as counters in the report. Both workflows now end with one central gate after the report: `Evaluate_Run_Failures` collects every reason, and `Check_Run_Outcome` terminates the run as **Failed** (`LifecycleRunFailed`) if there is any. Checked: Graph API errors, rate limits, incomplete member paging, fewer evaluated guests than group members, `errors[]`, `throttledUnprocessed[]`, disables or deletes short of what was due in live mode, `failedDeletes` (Delete), and core actions ending Failed or TimedOut.
+- **Early terminates discarded the report.** The previous `Terminate_*` actions ran before the report was written. They are removed; the report is now always written first and carries `reportMetadata.failureReasons`, `reportMetadata.finalStatus` (`Failed` / `Success` / `NoMembers`) and `summary.runFailed`. The Delete report gains `finalStatus` and `totalMembersFound`.
+- **A failing user-read `$batch` call silently skipped its guests.** When the `$batch` request itself failed with anything but `429`, the up to `BatchSize` guests in it were removed from the work list without being evaluated. It now sets an API error, stops processing and fails the run (both workflows).
+- **A failing delete `$batch` call was ignored.** Only `429` was handled; any other status on `Execute_DeleteBatch` is now an API error that stops processing and fails the run.
+- **Processing did not stop on API errors.** The batch processing loops of both workflows now also stop as soon as an API error is flagged, so nothing else is changed in a run that is going to fail.
+
+### Documentation
+
+- README and `docs/deployment.md`: new section on run status and error handling, the managed identity token cache (around 24 hours) as cause of partial `403`s after deployment, report examples with the new fields, troubleshooting rows. The Deploy to Azure section states that the button is step 1 of 2 and includes a plain Azure CLI block for the Graph app roles.
+
 ## [2.0.0] - 2026-11-24
 
 Validated end to end against a test tenant on 2026-11-23/24: fresh install with

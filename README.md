@@ -407,6 +407,13 @@ before the roles exist, the managed identity caches a token without them for up
 to ~24 hours and every run fails with `403`. Enabling therefore starts one
 report-only run of each app right away, which is expected.
 
+The two minutes cover directory replication, not Azure's managed identity token
+cache, which Microsoft documents at around 24 hours. A run shortly after the roles
+were assigned can therefore still get `403 Authorization_RequestDenied` for some
+or all guests, typically under `phase: read-guest-attributes` in `errors[]`. That
+run is marked **Failed** (see [Error handling](#-error-handling-a-run-that-did-not-fully-work-fails)).
+Wait, then run again in report-only mode until `errors[]` is empty.
+
 📘 Full walkthrough: **[docs/deployment.md](docs/deployment.md)**
 
 ---
@@ -435,6 +442,7 @@ In report-only mode both apps evaluate every guest and report exactly what they
    - `reportMetadata.mode` is `Report Only`, proving nothing changed
    - `reportMetadata.totalMembersFound` is not zero, which would mean the group is empty or unreadable
    - the mix of `affectedUsers[].reasonCode` values looks plausible for your tenant
+   - the run itself shows **Succeeded**; a Failed run lists the reasons in `reportMetadata.failureReasons`
    - `summary.warnings`, `throttledUnprocessed[]` and `errors[]` are empty
    - spot check a handful of UPNs by hand against the Entra ID sign-in logs
 4. **Repeat for the Delete app**, whose report should list only guests that the
@@ -589,6 +597,36 @@ separate steps. See **[docs/deployment.md](docs/deployment.md)**.
 
 ---
 
+## 🚨 Error handling: a run that did not fully work fails
+
+Nobody reads the run history of a Logic App that reports green, so both workflows
+are built to fail loudly. A run ends as **Failed** whenever any guest could not be
+fully evaluated or acted on, not only when a request breaks the workflow:
+
+| Condition | Mark | Delete |
+| --- | :---: | :---: |
+| Reading the source group failed or paging did not finish | ✅ | ✅ |
+| Fewer guests were evaluated than the group has members (any cause, including a whole `$batch` request failing) | ✅ | ✅ |
+| Any entry in `errors[]` (for example `403`, `404`) | ✅ | ✅ |
+| Any entry in `throttledUnprocessed[]` | ✅ | ✅ |
+| `$batch` call itself rate limited or failed | ✅ | ✅ |
+| Live mode: fewer disables / deletes succeeded than were due | ✅ | ✅ |
+| Any entry in `failedDeletes` | | ✅ |
+| One of the core actions ended Failed or TimedOut, or the report could not be written | ✅ | ✅ |
+
+The report is always written first, so a failed run still carries the full JSON
+report. The run error (`LifecycleRunFailed`) lists every reason, and so does
+`reportMetadata.failureReasons`; `reportMetadata.finalStatus` is `Failed` and
+`summary.runFailed` is `true`. When a hard error stops processing early (a failed
+group read, a failed or rate-limited `$batch` call), the remaining guests are not
+touched in that run.
+
+A failed run is safe to repeat: the next run re-evaluates every guest. To get
+notified, put an Azure Monitor alert on the metric **Runs Failed** of both Logic
+Apps.
+
+---
+
 ## 📊 Reports
 
 Each Logic App emits a JSON object in its run output for easy auditing. Read it in
@@ -623,7 +661,12 @@ condition.
     "itemErrorCount": 1,
     "excludedCount": 3,
     "guestSourceGroupId": "11111111-1111-1111-1111-111111111111",
-    "finalStatus": "Success"
+    "finalStatus": "Failed",
+    "failureReasons": [
+      "Only 118 of 120 group members could be evaluated.",
+      "1 request(s) failed with a non-retryable error. See errors.",
+      "2 request(s) were still throttled after 5 attempts. See throttledUnprocessed."
+    ]
   },
   "summary": {
     "totalAffectedUsers": 18,
@@ -636,7 +679,8 @@ condition.
       "2 request(s) were still throttled after 5 attempts and were NOT processed this run. See throttledUnprocessed.",
       "1 request(s) failed with a non-retryable error. See errors."
     ],
-    "message": "18 users marked for removal"
+    "message": "18 users marked for removal",
+    "runFailed": true
   },
   "affectedUsers": [
     {
@@ -723,8 +767,8 @@ The three new sections are always present, empty when nothing applies:
 
 | Section | Meaning | Action needed |
 | --- | --- | --- |
-| `throttledUnprocessed[]` | Requests that were still `429`/`5xx` after the final retry attempt. **These guests were not evaluated or not disabled this run.** | Usually none - the next scheduled run picks them up. A persistently large count means `BatchSize` is too high for your tenant's throttling limits. |
-| `errors[]` | Per-item `4xx` other than `429`: permanent failures, not retried. `403` means a missing Graph app role; `404` usually means the guest was deleted between enumeration and evaluation. | Investigate `403`s. `404`s are typically benign. |
+| `throttledUnprocessed[]` | Requests that were still `429`/`5xx` after the final retry attempt. **These guests were not evaluated or not disabled this run.** The run is marked Failed. | Usually none beyond a look - the next scheduled run picks them up. A persistently large count means `BatchSize` is too high for your tenant's throttling limits. |
+| `errors[]` | Per-item `4xx` other than `429`: permanent failures, not retried. `403` means a missing Graph app role, or a managed identity token from before the roles were assigned; `404` usually means the guest was deleted between enumeration and evaluation. The run is marked Failed. | Investigate `403`s. `404`s are typically benign. |
 | `excluded[]` | Guests skipped because `extensionAttribute15` is `ExcludeFromLCM`. Never marked, never disabled. | None - this is the guard working. |
 
 `requestId` is the batch request id: the bare user object id for the read phase,
@@ -774,7 +818,10 @@ identical (`extensionAttribute14 = "MarkedEligibleforRemoval"`).
     "throttledUnprocessedCount": 0,
     "itemErrorCount": 0,
     "guestSourceGroupId": "55555555-5555-5555-5555-555555555555",
-    "failedDeletes": []
+    "failedDeletes": [],
+    "totalMembersFound": 42,
+    "finalStatus": "Success",
+    "failureReasons": []
   },
   "summary": {
     "totalMarkedUsersFound": 12,
@@ -784,7 +831,8 @@ identical (`extensionAttribute14 = "MarkedEligibleforRemoval"`).
     "throttledUnprocessedCount": 0,
     "errorCount": 0,
     "warnings": [],
-    "message": "12 users processed for deletion"
+    "message": "12 users processed for deletion",
+    "runFailed": false
   },
   "deletedUsers": [
     {
@@ -881,6 +929,7 @@ aggressive for your tenant. Lower it and redeploy.
   - Re-assign the Graph app roles: `./infra/deploy.sh --resource-group <rg> --skip-infra`
   - Verify Graph App Role assignments are “Granted” on **both** managed identities
   - `403` although the roles are assigned: the managed identity is using a cached token from before the assignment. Those are kept for up to ~24 hours and cannot be refreshed. Wait, or delete the two workflows and redeploy, which creates new identities in the right order
+  - Only **some** guests fail with `403 Authorization_RequestDenied` right after deployment: the same cache, with tokens issued before and after the assignment in use side by side. Wait and run again in report-only mode
   - Confirm the tenant has a Microsoft Entra ID P1/P2 license - without it `signInActivity` is never returned
 
 📘 Full troubleshooting table: **[docs/deployment.md](docs/deployment.md#troubleshooting)**
