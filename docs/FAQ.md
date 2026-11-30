@@ -108,12 +108,12 @@ Update-MgUser -UserId "<user-object-id>" -OnPremisesExtensionAttributes @{
 
 ### What happens if a Logic App run fails?
 
-The run is marked as "Failed" in the run history with a detailed error message. Common failure causes:
+The run is marked as "Failed" in the run history, with error code `LifecycleRunFailed` and a message listing every reason. A run fails not only when a request breaks the workflow, but whenever any guest could not be fully evaluated or acted on: per-item errors, guests still throttled after 5 attempts, fewer evaluated guests than group members, failed disables or deletes. Common causes:
 - Graph API rate limiting (HTTP 429)
-- Permission errors (HTTP 403)
+- Permission errors (HTTP 403), including tokens cached from before the Graph app roles were assigned
 - Invalid group ID (HTTP 404)
 
-Failed runs do not leave the system in an inconsistent state - partial progress is captured in the report, and the next scheduled run will re-evaluate all users.
+The JSON report is always written before the run fails, with the reasons in `reportMetadata.failureReasons`. Failed runs do not leave the system in an inconsistent state, and the next scheduled run re-evaluates all users. Set an Azure Monitor alert on **Runs Failed** so failures reach someone.
 
 ### Can I run the Logic Apps manually?
 

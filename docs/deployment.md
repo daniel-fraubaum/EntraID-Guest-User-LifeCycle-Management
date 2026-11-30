@@ -234,6 +234,12 @@ are cached for up to ~24 hours and cannot be refreshed on demand
 ([Microsoft Learn](https://learn.microsoft.com/entra/identity/managed-identities-azure-resources/managed-identity-best-practice-recommendations#limitation-of-using-managed-identities-for-authorization)),
 so the workflows would keep failing with `403` long after the roles exist.
 
+The wait before enabling covers directory replication, not that cache. Even with
+the roles assigned first, a run in the first hours can still see `403
+Authorization_RequestDenied` for some or all guests in `errors[]`. Such a run is
+marked Failed (see [Run status](#run-status-failed-means-not-everything-worked)).
+Wait, then run again in report-only mode until `errors[]` is empty.
+
 Deploying Disabled, assigning the roles, waiting, and enabling last avoids that.
 The first enable still fires one run of each workflow right away. With the default
 `ReportOnly = true` that run only reports; the scripts warn if you deploy a fresh
@@ -324,6 +330,7 @@ az rest --method GET \
 
 What to check in the report before going live:
 
+- The run status is **Succeeded**. A Failed run still has the report; `reportMetadata.failureReasons` says why.
 - `reportMetadata.mode` is `Report Only` - proof nothing was changed.
 - `reportMetadata.totalMembersFound` is non-zero. Zero means the dynamic group is empty or unreadable, not that every guest is active.
 - `summary.totalAffectedUsers` is plausible for your tenant. A surprisingly high number usually means the threshold is too aggressive or `signInActivity` is missing (see troubleshooting).
@@ -442,6 +449,21 @@ exclusion the workflow can never touch, point the membership rule at a different
 unused `extensionAttribute` instead. That is a change to the rule and the
 prerequisites, not to the workflows.
 
+### Run status: Failed means not everything worked
+
+Both workflows end as **Failed** whenever a guest could not be fully evaluated or
+acted on: any entry in `errors[]` or `throttledUnprocessed[]`, fewer evaluated
+guests than group members, a failed or rate-limited `$batch` call, a failed group
+read, fewer successful disables or deletes than were due in live mode, entries in
+`failedDeletes` (Delete), or a core action ending Failed or TimedOut. The report
+action runs first, so the JSON report is always there; the run error
+`LifecycleRunFailed` and `reportMetadata.failureReasons` list every reason, and
+`reportMetadata.finalStatus` is `Failed`. A hard error (failed group read, failed
+or rate-limited `$batch` call) stops processing for the rest of that run.
+
+Put an Azure Monitor alert on the **Runs Failed** metric of both Logic Apps, so
+a failure reaches someone instead of waiting in the run history.
+
 ---
 
 ## Troubleshooting
@@ -464,6 +486,8 @@ prerequisites, not to the workflows.
 | `throttledUnprocessed[]` is non-empty | Per-item `429`/`5xx` still failing after 5 retry attempts | Often no action: the next scheduled run retries. If it persists, lower `batchSize` |
 | Run takes far longer than usual | The retry loop is honouring `Retry-After` waits (up to 300 s per attempt, 5 attempts per batch) | Expected under throttling. Lower `batchSize` to reduce it |
 | `errors[]` contains `403` entries | A Graph app role is missing on that workflow's managed identity | `./infra/deploy.sh --resource-group RG --skip-infra` |
+| Only **some** guests fail with `403 Authorization_RequestDenied` right after deployment, run marked Failed | Roles are assigned, but some managed identity tokens were issued before the assignment and are still cached (up to ~24 hours) | Check the assignments with `az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/<principalId>/appRoleAssignments"`, then wait and run again in report-only mode |
+| Run marked Failed although the report looks fine | `reportMetadata.failureReasons` lists why, for example a few `404`s in `errors[]` | Read the reasons. `404`s for guests deleted mid-run are benign and clear on the next run |
 | `errors[]` contains `404` entries | Guest was deleted between enumeration and evaluation | Benign; no action |
 | An excluded guest appears in `excluded[]` | The in-workflow guard caught a guest that was still in the source group | Expected during dynamic-membership lag; the guard prevented the mark |
 | Deployment fails: `expected value of type … 36` | A group ID is empty or not a GUID | Pass real object IDs - `main.bicep` rejects malformed ones rather than deploying a broken workflow |
