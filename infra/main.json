@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "7628777879763889968"
+      "templateHash": "5372365116609501190"
     },
     "description": "Entra ID guest user lifecycle management: two Consumption Logic Apps (Mark + Delete) with system-assigned managed identities."
   },
@@ -600,34 +600,6 @@
               }
             ]
           }
-        },
-        "Check_If_GetMembersPageApiError": {
-          "actions": {
-            "Terminate_OnApiError": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@variables('ApiErrorMessage')"
-                }
-              }
-            }
-          },
-          "runAfter": {
-            "Initialize_OriginalMembersCount": [
-              "Succeeded"
-            ]
-          },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "equals": [
-              "@variables('HasApiError')",
-              true
-            ]
-          },
-          "type": "If"
         },
         "Check_If_Members_Exist": {
           "actions": {
@@ -1888,7 +1860,27 @@
                             }
                           },
                           "else": {
-                            "actions": {}
+                            "actions": {
+                              "Set_BatchRead_Error_Flag": {
+                                "type": "SetVariable",
+                                "inputs": {
+                                  "name": "HasApiError",
+                                  "value": true
+                                }
+                              },
+                              "Set_BatchRead_Error_Message": {
+                                "runAfter": {
+                                  "Set_BatchRead_Error_Flag": [
+                                    "Succeeded"
+                                  ]
+                                },
+                                "type": "SetVariable",
+                                "inputs": {
+                                  "name": "ApiErrorMessage",
+                                  "value": "@{concat('User read batch failed with status ', string(coalesce(outputs('GetUserInfosBatch')?['statusCode'], 'none')), ': ', coalesce(outputs('GetUserInfosBatch')?['body']?['error']?['message'], 'no error message'))}"
+                                }
+                              }
+                            }
                           },
                           "expression": {
                             "equals": [
@@ -1901,7 +1893,10 @@
                       },
                       "runAfter": {
                         "Check_Should_Wait_GetUserInfos": [
-                          "Succeeded"
+                          "Succeeded",
+                          "Failed",
+                          "Skipped",
+                          "TimedOut"
                         ]
                       },
                       "else": {
@@ -2095,7 +2090,7 @@
                   }
                 }
               },
-              "expression": "@or(equals(length(variables('AllMembers')), 0), equals(variables('HasRateLimit'), true), equals(variables('HasTerminateError'), true), equals(variables('HasDisableBatchError'), true))",
+              "expression": "@or(equals(length(variables('AllMembers')), 0), equals(variables('HasApiError'), true), equals(variables('HasRateLimit'), true), equals(variables('HasTerminateError'), true), equals(variables('HasDisableBatchError'), true))",
               "limit": {
                 "count": 500,
                 "timeout": "PT2H"
@@ -2116,11 +2111,8 @@
             }
           },
           "runAfter": {
-            "Check_If_GetMembersPageApiError": [
-              "Succeeded",
-              "Skipped",
-              "Failed",
-              "TimedOut"
+            "Initialize_OriginalMembersCount": [
+              "Succeeded"
             ]
           },
           "else": {
@@ -2135,153 +2127,22 @@
             }
           },
           "expression": {
-            "greater": [
-              "@length(variables('AllMembers'))",
-              0
-            ]
-          },
-          "type": "If"
-        },
-        "Check_If_Rate_Limit_Occurred": {
-          "actions": {
-            "Terminate_Due_To_Rate_Limit": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@variables('ApiErrorMessage')"
-                }
+            "and": [
+              {
+                "greater": [
+                  "@length(variables('AllMembers'))",
+                  0
+                ]
+              },
+              {
+                "equals": [
+                  "@variables('HasApiError')",
+                  false
+                ]
               }
-            }
-          },
-          "runAfter": {
-            "Check_If_Members_Exist": [
-              "Succeeded",
-              "Skipped",
-              "Failed",
-              "TimedOut"
-            ]
-          },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "equals": [
-              "@variables('HasRateLimit')",
-              true
             ]
           },
           "type": "If"
-        },
-        "Check_If_Terminate_Error_Occurred": {
-          "actions": {
-            "Terminate_Due_To_TerminateError": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@variables('TerminateErrorMessage')"
-                }
-              }
-            }
-          },
-          "runAfter": {
-            "Check_If_Rate_Limit_Occurred": [
-              "Succeeded",
-              "Skipped",
-              "Failed",
-              "TimedOut"
-            ]
-          },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "equals": [
-              "@variables('HasTerminateError')",
-              true
-            ]
-          },
-          "type": "If"
-        },
-        "Check_If_DisableBatch_Error_Occurred": {
-          "actions": {
-            "Terminate_Due_To_DisableBatchError": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@variables('TerminateErrorMessage')"
-                }
-              }
-            }
-          },
-          "runAfter": {
-            "Check_If_Terminate_Error_Occurred": [
-              "Succeeded",
-              "Skipped"
-            ]
-          },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "equals": [
-              "@variables('HasDisableBatchError')",
-              true
-            ]
-          },
-          "type": "If"
-        },
-        "Generate_JSON_Report": {
-          "runAfter": {
-            "Finalize_Affected_Users": [
-              "Succeeded"
-            ]
-          },
-          "type": "Compose",
-          "inputs": {
-            "reportMetadata": {
-              "runId": "@workflow()?['run']?['name']",
-              "runDate": "@formatDateTime(utcNow(),'yyyy-MM-dd HH:mm:ss')",
-              "runDateISO": "@utcNow()",
-              "mode": "@if(parameters('ReportOnly'),'Report Only','Production')",
-              "thresholdDays": "@parameters('InactivityThresholdDays')",
-              "thresholdDate": "@variables('Threshold')",
-              "batchSize": "@parameters('BatchSize')",
-              "totalMembersFound": "@variables('OriginalMembersCount')",
-              "usersAffected": "@length(variables('ReportArray'))",
-              "successfulDisables": "@variables('SuccessfulDisables')",
-              "guestSourceGroupId": "@parameters('guestSourceGroupId')",
-              "finalStatus": "@variables('FinalStatus')",
-              "newAccountGraceDays": "@parameters('NewAccountGraceDays')",
-              "newAccountGraceDate": "@variables('GraceThreshold')",
-              "throttledUnprocessedCount": "@length(variables('ThrottledUnprocessed'))",
-              "itemErrorCount": "@length(variables('ItemErrors'))",
-              "excludedCount": "@length(variables('ExcludedUsers'))"
-            },
-            "summary": {
-              "totalAffectedUsers": "@length(variables('ReportArray'))",
-              "accountsDisabled": "@if(parameters('ReportOnly'),0,variables('SuccessfulDisables'))",
-              "reportOnlyMode": "@parameters('ReportOnly')",
-              "message": "@if(equals(length(variables('ReportArray')),0),'No users found for deactivation.', concat(string(length(variables('ReportArray'))), ' users marked for removal'))",
-              "throttledUnprocessedCount": "@length(variables('ThrottledUnprocessed'))",
-              "errorCount": "@length(variables('ItemErrors'))",
-              "excludedCount": "@length(variables('ExcludedUsers'))",
-              "warnings": "@union(if(greater(length(variables('ThrottledUnprocessed')), 0),createArray(concat(string(length(variables('ThrottledUnprocessed'))),' request(s) were still throttled after ', string(5),' attempts and were NOT processed this run. See throttledUnprocessed.')),json('[]')),if(greater(length(variables('ItemErrors')), 0),createArray(concat(string(length(variables('ItemErrors'))),' request(s) failed with a non-retryable error. See errors.')),json('[]')))"
-            },
-            "affectedUsers": "@body('Finalize_Affected_Users')",
-            "configuration": {
-              "audience": "https://graph.microsoft.com",
-              "reportOnly": "@parameters('ReportOnly')",
-              "threshold": "@parameters('InactivityThresholdDays')",
-              "batchSize": "@parameters('BatchSize')",
-              "newAccountGraceDays": "@parameters('NewAccountGraceDays')"
-            },
-            "throttledUnprocessed": "@variables('ThrottledUnprocessed')",
-            "errors": "@variables('ItemErrors')",
-            "excluded": "@variables('ExcludedUsers')"
-          }
         },
         "Initialize_GraceThreshold": {
           "runAfter": {
@@ -2443,9 +2304,11 @@
             "select": "@if(equals(item()?['phase'], 'disable-guest'), replace(string(item()?['requestId']), 'disable-', ''), '')"
           },
           "runAfter": {
-            "Check_If_DisableBatch_Error_Occurred": [
+            "Check_If_Members_Exist": [
               "Succeeded",
-              "Skipped"
+              "Failed",
+              "Skipped",
+              "TimedOut"
             ]
           }
         },
@@ -2471,6 +2334,118 @@
             "Select_Disable_Throttled_Ids": [
               "Succeeded"
             ]
+          }
+        },
+        "Evaluate_Run_Failures": {
+          "runAfter": {
+            "Finalize_Affected_Users": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          },
+          "type": "Compose",
+          "inputs": "@union(if(variables('HasApiError'), createArray(concat('Graph API error: ', variables('ApiErrorMessage'))), json('[]')), if(variables('HasRateLimit'), createArray(concat('Rate limit: ', variables('ApiErrorMessage'))), json('[]')), if(not(equals(variables('NextLink'), '')), createArray('Reading the source group members did not finish (paging incomplete).'), json('[]')), if(less(variables('TotalProcessedUsers'), variables('OriginalMembersCount')), createArray(concat('Only ', string(variables('TotalProcessedUsers')), ' of ', string(variables('OriginalMembersCount')), ' group members could be evaluated.')), json('[]')), if(greater(length(variables('ItemErrors')), 0), createArray(concat(string(length(variables('ItemErrors'))), ' request(s) failed with a non-retryable error. See errors.')), json('[]')), if(greater(length(variables('ThrottledUnprocessed')), 0), createArray(concat(string(length(variables('ThrottledUnprocessed'))), ' request(s) were still throttled after 5 attempts. See throttledUnprocessed.')), json('[]')), if(or(variables('HasTerminateError'), variables('HasDisableBatchError')), createArray(if(empty(variables('TerminateErrorMessage')), 'One or more disable requests failed.', variables('TerminateErrorMessage'))), json('[]')), if(and(not(parameters('ReportOnly')), less(variables('SuccessfulDisables'), length(variables('ReportArray')))), createArray(concat('Only ', string(variables('SuccessfulDisables')), ' of ', string(length(variables('ReportArray'))), ' marked guests were disabled.')), json('[]')), if(contains(createArray('Failed','TimedOut','Cancelled'), coalesce(actions('Do_Until_All_Pages')?['status'], '')), createArray(concat('Action Do_Until_All_Pages ended with status ', string(actions('Do_Until_All_Pages')?['status']), '.')), json('[]')), if(contains(createArray('Failed','TimedOut','Cancelled'), coalesce(actions('Check_If_Members_Exist')?['status'], '')), createArray(concat('Action Check_If_Members_Exist ended with status ', string(actions('Check_If_Members_Exist')?['status']), '.')), json('[]')), if(contains(createArray('Failed','TimedOut','Cancelled'), coalesce(actions('Finalize_Affected_Users')?['status'], '')), createArray(concat('Action Finalize_Affected_Users ended with status ', string(actions('Finalize_Affected_Users')?['status']), '.')), json('[]')))"
+        },
+        "Compose_FinalStatus_Outcome": {
+          "runAfter": {
+            "Evaluate_Run_Failures": [
+              "Succeeded"
+            ]
+          },
+          "type": "Compose",
+          "inputs": "@{if(greater(length(outputs('Evaluate_Run_Failures')), 0), 'Failed', if(equals(variables('FinalStatus'), ''), 'Success', variables('FinalStatus')))}"
+        },
+        "Set_FinalStatus_Outcome": {
+          "runAfter": {
+            "Compose_FinalStatus_Outcome": [
+              "Succeeded"
+            ]
+          },
+          "type": "SetVariable",
+          "inputs": {
+            "name": "FinalStatus",
+            "value": "@{outputs('Compose_FinalStatus_Outcome')}"
+          }
+        },
+        "Generate_JSON_Report": {
+          "runAfter": {
+            "Set_FinalStatus_Outcome": [
+              "Succeeded"
+            ]
+          },
+          "type": "Compose",
+          "inputs": {
+            "reportMetadata": {
+              "runId": "@workflow()?['run']?['name']",
+              "runDate": "@formatDateTime(utcNow(),'yyyy-MM-dd HH:mm:ss')",
+              "runDateISO": "@utcNow()",
+              "mode": "@if(parameters('ReportOnly'),'Report Only','Production')",
+              "thresholdDays": "@parameters('InactivityThresholdDays')",
+              "thresholdDate": "@variables('Threshold')",
+              "batchSize": "@parameters('BatchSize')",
+              "totalMembersFound": "@variables('OriginalMembersCount')",
+              "usersAffected": "@length(variables('ReportArray'))",
+              "successfulDisables": "@variables('SuccessfulDisables')",
+              "guestSourceGroupId": "@parameters('guestSourceGroupId')",
+              "finalStatus": "@variables('FinalStatus')",
+              "newAccountGraceDays": "@parameters('NewAccountGraceDays')",
+              "newAccountGraceDate": "@variables('GraceThreshold')",
+              "throttledUnprocessedCount": "@length(variables('ThrottledUnprocessed'))",
+              "itemErrorCount": "@length(variables('ItemErrors'))",
+              "excludedCount": "@length(variables('ExcludedUsers'))",
+              "failureReasons": "@outputs('Evaluate_Run_Failures')"
+            },
+            "summary": {
+              "totalAffectedUsers": "@length(variables('ReportArray'))",
+              "accountsDisabled": "@if(parameters('ReportOnly'),0,variables('SuccessfulDisables'))",
+              "reportOnlyMode": "@parameters('ReportOnly')",
+              "message": "@if(equals(length(variables('ReportArray')),0),'No users found for deactivation.', concat(string(length(variables('ReportArray'))), ' users marked for removal'))",
+              "throttledUnprocessedCount": "@length(variables('ThrottledUnprocessed'))",
+              "errorCount": "@length(variables('ItemErrors'))",
+              "excludedCount": "@length(variables('ExcludedUsers'))",
+              "warnings": "@union(if(greater(length(variables('ThrottledUnprocessed')), 0),createArray(concat(string(length(variables('ThrottledUnprocessed'))),' request(s) were still throttled after ', string(5),' attempts and were NOT processed this run. See throttledUnprocessed.')),json('[]')),if(greater(length(variables('ItemErrors')), 0),createArray(concat(string(length(variables('ItemErrors'))),' request(s) failed with a non-retryable error. See errors.')),json('[]')))",
+              "runFailed": "@greater(length(outputs('Evaluate_Run_Failures')), 0)"
+            },
+            "affectedUsers": "@body('Finalize_Affected_Users')",
+            "configuration": {
+              "audience": "https://graph.microsoft.com",
+              "reportOnly": "@parameters('ReportOnly')",
+              "threshold": "@parameters('InactivityThresholdDays')",
+              "batchSize": "@parameters('BatchSize')",
+              "newAccountGraceDays": "@parameters('NewAccountGraceDays')"
+            },
+            "throttledUnprocessed": "@variables('ThrottledUnprocessed')",
+            "errors": "@variables('ItemErrors')",
+            "excluded": "@variables('ExcludedUsers')"
+          }
+        },
+        "Check_Run_Outcome": {
+          "runAfter": {
+            "Generate_JSON_Report": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          },
+          "type": "If",
+          "expression": "@or(not(equals(actions('Generate_JSON_Report')?['status'], 'Succeeded')), greater(length(outputs('Evaluate_Run_Failures')), 0))",
+          "actions": {
+            "Terminate_Run_Failed": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "LifecycleRunFailed",
+                  "message": "@{if(equals(length(outputs('Evaluate_Run_Failures')), 0), 'Generate_JSON_Report did not complete.', concat(join(outputs('Evaluate_Run_Failures'), ' | '), ' Full details in Generate_JSON_Report.'))}"
+                }
+              }
+            }
+          },
+          "else": {
+            "actions": {}
           }
         }
       }
@@ -2869,18 +2844,7 @@
           },
           "type": "Until"
         },
-        "Check_If_GetMembersPageApiError": {
-          "actions": {
-            "Terminate_OnApiError": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@variables('ApiErrorMessage')"
-                }
-              }
-            }
-          },
+        "Initialize_OriginalMembersCount": {
           "runAfter": {
             "Do_Until_All_Pages": [
               "Succeeded",
@@ -2889,16 +2853,16 @@
               "TimedOut"
             ]
           },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "equals": [
-              "@variables('HasApiError')",
-              true
+          "type": "InitializeVariable",
+          "inputs": {
+            "variables": [
+              {
+                "name": "OriginalMembersCount",
+                "type": "integer",
+                "value": "@length(variables('AllMembers'))"
+              }
             ]
-          },
-          "type": "If"
+          }
         },
         "Check_If_Members_Exist": {
           "actions": {
@@ -3370,7 +3334,27 @@
                                 }
                               },
                               "else": {
-                                "actions": {}
+                                "actions": {
+                                  "Set_DeleteBatch_Error_Flag": {
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                      "name": "HasApiError",
+                                      "value": true
+                                    }
+                                  },
+                                  "Set_DeleteBatch_Error_Message": {
+                                    "runAfter": {
+                                      "Set_DeleteBatch_Error_Flag": [
+                                        "Succeeded"
+                                      ]
+                                    },
+                                    "type": "SetVariable",
+                                    "inputs": {
+                                      "name": "ApiErrorMessage",
+                                      "value": "@{concat('Delete batch request failed with status ', string(coalesce(outputs('Execute_DeleteBatch')?['statusCode'], 'none')), ': ', coalesce(outputs('Execute_DeleteBatch')?['body']?['error']?['message'], 'no error message'))}"
+                                    }
+                                  }
+                                }
                               },
                               "expression": {
                                 "equals": [
@@ -3839,7 +3823,27 @@
                             }
                           },
                           "else": {
-                            "actions": {}
+                            "actions": {
+                              "Set_BatchRead_Error_Flag": {
+                                "type": "SetVariable",
+                                "inputs": {
+                                  "name": "HasApiError",
+                                  "value": true
+                                }
+                              },
+                              "Set_BatchRead_Error_Message": {
+                                "runAfter": {
+                                  "Set_BatchRead_Error_Flag": [
+                                    "Succeeded"
+                                  ]
+                                },
+                                "type": "SetVariable",
+                                "inputs": {
+                                  "name": "ApiErrorMessage",
+                                  "value": "@{concat('User read batch failed with status ', string(coalesce(outputs('GetUserInfosBatch')?['statusCode'], 'none')), ': ', coalesce(outputs('GetUserInfosBatch')?['body']?['error']?['message'], 'no error message'))}"
+                                }
+                              }
+                            }
                           },
                           "expression": {
                             "equals": [
@@ -3852,7 +3856,10 @@
                       },
                       "runAfter": {
                         "Check_Should_Wait_GetUserInfos": [
-                          "Succeeded"
+                          "Succeeded",
+                          "Failed",
+                          "Skipped",
+                          "TimedOut"
                         ]
                       },
                       "else": {
@@ -3994,7 +4001,7 @@
                   }
                 }
               },
-              "expression": "@or(equals(length(variables('AllMembers')), 0), equals(variables('HasRateLimit'), true))",
+              "expression": "@or(equals(length(variables('AllMembers')), 0), equals(variables('HasApiError'), true), equals(variables('HasRateLimit'), true))",
               "limit": {
                 "count": 500,
                 "timeout": "PT2H"
@@ -4003,87 +4010,34 @@
             }
           },
           "runAfter": {
-            "Check_If_GetMembersPageApiError": [
-              "Succeeded",
-              "Skipped"
+            "Initialize_OriginalMembersCount": [
+              "Succeeded"
             ]
           },
           "else": {
             "actions": {}
           },
           "expression": {
-            "greater": [
-              "@length(variables('AllMembers'))",
-              0
-            ]
-          },
-          "type": "If"
-        },
-        "Check_If_Rate_Limit_Occurred": {
-          "actions": {
-            "Terminate_Due_To_Rate_Limit": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@variables('ApiErrorMessage')"
-                }
+            "and": [
+              {
+                "greater": [
+                  "@length(variables('AllMembers'))",
+                  0
+                ]
+              },
+              {
+                "equals": [
+                  "@variables('HasApiError')",
+                  false
+                ]
               }
-            }
-          },
-          "runAfter": {
-            "Check_If_Members_Exist": [
-              "Succeeded",
-              "Skipped",
-              "Failed",
-              "TimedOut"
-            ]
-          },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "equals": [
-              "@variables('HasRateLimit')",
-              true
-            ]
-          },
-          "type": "If"
-        },
-        "Check_If_Failed_Deletes_Exist": {
-          "actions": {
-            "Terminate_Due_To_Failed_Deletes": {
-              "type": "Terminate",
-              "inputs": {
-                "runStatus": "Failed",
-                "runError": {
-                  "message": "@{concat('Failed to delete some users: ', string(variables('FailedDeletes')))}"
-                }
-              }
-            }
-          },
-          "runAfter": {
-            "Check_If_Rate_Limit_Occurred": [
-              "Succeeded",
-              "Skipped",
-              "Failed",
-              "TimedOut"
-            ]
-          },
-          "else": {
-            "actions": {}
-          },
-          "expression": {
-            "greater": [
-              "@length(variables('FailedDeletes'))",
-              0
             ]
           },
           "type": "If"
         },
         "Generate_Final_Report": {
           "runAfter": {
-            "Finalize_Deleted_Users": [
+            "Evaluate_Run_Failures": [
               "Succeeded"
             ]
           },
@@ -4103,7 +4057,10 @@
               "guestSourceGroupId": "@parameters('guestSourceGroupId')",
               "failedDeletes": "@variables('FailedDeletes')",
               "throttledUnprocessedCount": "@length(variables('ThrottledUnprocessed'))",
-              "itemErrorCount": "@length(variables('ItemErrors'))"
+              "itemErrorCount": "@length(variables('ItemErrors'))",
+              "totalMembersFound": "@variables('OriginalMembersCount')",
+              "finalStatus": "@if(greater(length(outputs('Evaluate_Run_Failures')), 0), 'Failed', if(equals(variables('OriginalMembersCount'), 0), 'NoMembers', 'Success'))",
+              "failureReasons": "@outputs('Evaluate_Run_Failures')"
             },
             "summary": {
               "totalMarkedUsersFound": "@length(variables('DeletedUsersReport'))",
@@ -4113,7 +4070,8 @@
               "message": "@if(equals(length(variables('DeletedUsersReport')),0),'No users found for deletion.', concat(string(length(variables('DeletedUsersReport'))), ' users processed for deletion'))",
               "throttledUnprocessedCount": "@length(variables('ThrottledUnprocessed'))",
               "errorCount": "@length(variables('ItemErrors'))",
-              "warnings": "@union(if(greater(length(variables('ThrottledUnprocessed')), 0),createArray(concat(string(length(variables('ThrottledUnprocessed'))),' request(s) were still throttled after ', string(5),' attempts and were NOT processed this run. See throttledUnprocessed.')),json('[]')),if(greater(length(variables('ItemErrors')), 0),createArray(concat(string(length(variables('ItemErrors'))),' request(s) failed with a non-retryable error. See errors.')),json('[]')))"
+              "warnings": "@union(if(greater(length(variables('ThrottledUnprocessed')), 0),createArray(concat(string(length(variables('ThrottledUnprocessed'))),' request(s) were still throttled after ', string(5),' attempts and were NOT processed this run. See throttledUnprocessed.')),json('[]')),if(greater(length(variables('ItemErrors')), 0),createArray(concat(string(length(variables('ItemErrors'))),' request(s) failed with a non-retryable error. See errors.')),json('[]')))",
+              "runFailed": "@greater(length(outputs('Evaluate_Run_Failures')), 0)"
             },
             "deletedUsers": "@body('Finalize_Deleted_Users')",
             "failedDeletes": "@variables('FailedDeletes')",
@@ -4254,10 +4212,10 @@
             "select": "@if(equals(item()?['phase'], 'delete-guest'), replace(string(item()?['requestId']), 'delete-', ''), '')"
           },
           "runAfter": {
-            "Check_If_Failed_Deletes_Exist": [
+            "Check_If_Members_Exist": [
               "Succeeded",
-              "Skipped",
               "Failed",
+              "Skipped",
               "TimedOut"
             ]
           }
@@ -4284,6 +4242,45 @@
             "Select_Delete_Throttled_Ids": [
               "Succeeded"
             ]
+          }
+        },
+        "Evaluate_Run_Failures": {
+          "runAfter": {
+            "Finalize_Deleted_Users": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          },
+          "type": "Compose",
+          "inputs": "@union(if(variables('HasApiError'), createArray(concat('Graph API error: ', variables('ApiErrorMessage'))), json('[]')), if(variables('HasRateLimit'), createArray(concat('Rate limit: ', variables('ApiErrorMessage'))), json('[]')), if(not(equals(variables('NextLink'), '')), createArray('Reading the source group members did not finish (paging incomplete).'), json('[]')), if(less(variables('TotalProcessedUsers'), variables('OriginalMembersCount')), createArray(concat('Only ', string(variables('TotalProcessedUsers')), ' of ', string(variables('OriginalMembersCount')), ' group members could be evaluated.')), json('[]')), if(greater(length(variables('ItemErrors')), 0), createArray(concat(string(length(variables('ItemErrors'))), ' request(s) failed with a non-retryable error. See errors.')), json('[]')), if(greater(length(variables('ThrottledUnprocessed')), 0), createArray(concat(string(length(variables('ThrottledUnprocessed'))), ' request(s) were still throttled after 5 attempts. See throttledUnprocessed.')), json('[]')), if(greater(length(variables('FailedDeletes')), 0), createArray(concat(string(length(variables('FailedDeletes'))), ' delete request(s) failed. See failedDeletes.')), json('[]')), if(and(not(parameters('ReportOnly')), less(variables('SuccessfulDeletes'), length(variables('DeletedUsersReport')))), createArray(concat('Only ', string(variables('SuccessfulDeletes')), ' of ', string(length(variables('DeletedUsersReport'))), ' due guests were deleted.')), json('[]')), if(contains(createArray('Failed','TimedOut','Cancelled'), coalesce(actions('Do_Until_All_Pages')?['status'], '')), createArray(concat('Action Do_Until_All_Pages ended with status ', string(actions('Do_Until_All_Pages')?['status']), '.')), json('[]')), if(contains(createArray('Failed','TimedOut','Cancelled'), coalesce(actions('Check_If_Members_Exist')?['status'], '')), createArray(concat('Action Check_If_Members_Exist ended with status ', string(actions('Check_If_Members_Exist')?['status']), '.')), json('[]')), if(contains(createArray('Failed','TimedOut','Cancelled'), coalesce(actions('Finalize_Deleted_Users')?['status'], '')), createArray(concat('Action Finalize_Deleted_Users ended with status ', string(actions('Finalize_Deleted_Users')?['status']), '.')), json('[]')))"
+        },
+        "Check_Run_Outcome": {
+          "runAfter": {
+            "Generate_Final_Report": [
+              "Succeeded",
+              "Failed",
+              "Skipped",
+              "TimedOut"
+            ]
+          },
+          "type": "If",
+          "expression": "@or(not(equals(actions('Generate_Final_Report')?['status'], 'Succeeded')), greater(length(outputs('Evaluate_Run_Failures')), 0))",
+          "actions": {
+            "Terminate_Run_Failed": {
+              "type": "Terminate",
+              "inputs": {
+                "runStatus": "Failed",
+                "runError": {
+                  "code": "LifecycleRunFailed",
+                  "message": "@{if(equals(length(outputs('Evaluate_Run_Failures')), 0), 'Generate_Final_Report did not complete.', concat(join(outputs('Evaluate_Run_Failures'), ' | '), ' Full details in Generate_Final_Report.'))}"
+                }
+              }
+            }
+          },
+          "else": {
+            "actions": {}
           }
         }
       }
