@@ -316,6 +316,68 @@ az account set --subscription "<subscription-id>"
 
 [![Deploy to Azure](https://aka.ms/deploytoazurebutton)](https://portal.azure.com/#create/Microsoft.Template/uri/https%3A%2F%2Fraw.githubusercontent.com%2Fdaniel-fraubaum%2FEntraID-Guest-User-LifeCycle-Management%2Fmain%2Finfra%2Fmain.json)
 
+> ### ⚠️ The button is only step 1 of 2
+>
+> The template creates both Logic Apps and their managed identities, but it
+> **cannot grant the Microsoft Graph app roles**. Those are Entra ID assignments,
+> not Azure resources. Both workflows therefore arrive **Disabled** and stay
+> useless until you run step 2, as Privileged Role Administrator or Global
+> Administrator, for example in Azure Cloud Shell (Bash):
+>
+> ```bash
+> git clone https://github.com/daniel-fraubaum/EntraID-Guest-User-LifeCycle-Management.git
+> cd EntraID-Guest-User-LifeCycle-Management
+> ./infra/deploy.sh --resource-group <your-resource-group> --skip-infra --enable
+> ```
+>
+> Do not enable the workflows by hand before this. A run without roles caches a
+> role-less token for up to ~24 hours.
+
+<details>
+<summary>🔐 Without cloning: grant the roles with plain Azure CLI</summary>
+
+Paste into Azure Cloud Shell (Bash). Adjust `RG` and the two workflow names if you
+changed them in the template. Idempotent: roles that already exist are skipped.
+
+```bash
+RG="rg-entraid-guest-lcm"
+MARK="Logic-EntraIDGuestLCM-MarkGuestsEligibleforRemoval"
+DELETE="Logic-EntraIDGuestLCM-DeleteGuestUsersAfterGracePeriod"
+GRAPH_APP_ID="00000003-0000-0000-c000-000000000000"
+
+GRAPH_SP_ID=$(az ad sp show --id "$GRAPH_APP_ID" --query id -o tsv)
+
+grant() {
+  local WORKFLOW="$1"; shift
+  local MI_ID
+  MI_ID=$(az resource show -g "$RG" -n "$WORKFLOW" --resource-type Microsoft.Logic/workflows --query identity.principalId -o tsv)
+  echo "$WORKFLOW -> $MI_ID"
+  for ROLE in "$@"; do
+    ROLE_ID=$(az ad sp show --id "$GRAPH_APP_ID" --query "appRoles[?value=='$ROLE' && contains(allowedMemberTypes, 'Application')].id | [0]" -o tsv)
+    EXISTS=$(az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/$MI_ID/appRoleAssignments" --query "length(value[?appRoleId=='$ROLE_ID'])" -o tsv)
+    if [ "$EXISTS" != "0" ]; then echo "  $ROLE already assigned"; continue; fi
+    az rest --method POST \
+      --url "https://graph.microsoft.com/v1.0/servicePrincipals/$MI_ID/appRoleAssignments" \
+      --headers "Content-Type=application/json" \
+      --body "{\"principalId\":\"$MI_ID\",\"resourceId\":\"$GRAPH_SP_ID\",\"appRoleId\":\"$ROLE_ID\"}" \
+      --output none && echo "  $ROLE granted"
+  done
+}
+
+grant "$MARK"   AuditLog.Read.All GroupMember.Read.All User.ReadWrite.All
+grant "$DELETE" GroupMember.Read.All User.ReadWrite.All
+
+echo "Waiting 2 minutes so the first token already carries the roles..."
+sleep 120
+
+for WORKFLOW in "$MARK" "$DELETE"; do
+  WF_ID=$(az resource show -g "$RG" -n "$WORKFLOW" --resource-type Microsoft.Logic/workflows --query id -o tsv)
+  az rest --method POST --url "https://management.azure.com$WF_ID/enable?api-version=2019-05-01" --output none && echo "$WORKFLOW enabled"
+done
+```
+
+</details>
+
 The button deploys [`infra/main.json`](infra/main.json) (or paste that file into
 *Deploy a custom template → Build your own template in the editor*). Fill in the
 two group object IDs. A template cannot grant Graph app roles, so the workflows
