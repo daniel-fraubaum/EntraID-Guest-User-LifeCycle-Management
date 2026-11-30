@@ -158,6 +158,52 @@ for example Azure Cloud Shell after cloning the repository:
 ./infra/deploy.sh --resource-group rg-entraid-guest-lcm --skip-infra --enable
 ```
 
+#### Without cloning: plain Azure CLI
+
+If you would rather not clone the repository, paste this into Azure Cloud Shell
+(Bash). It does the same as `--skip-infra --enable`: grants each identity its
+own roles (see [Microsoft Graph application permissions](#microsoft-graph-application-permissions)),
+skips roles that already exist, waits two minutes and only then enables both
+workflows. Adjust `RG` and the two workflow names if you changed them in the
+template. Run it as Privileged Role Administrator or Global Administrator.
+
+```bash
+RG="rg-entraid-guest-lcm"
+MARK="Logic-EntraIDGuestLCM-MarkGuestsEligibleforRemoval"
+DELETE="Logic-EntraIDGuestLCM-DeleteGuestUsersAfterGracePeriod"
+GRAPH_APP_ID="00000003-0000-0000-c000-000000000000"
+
+GRAPH_SP_ID=$(az ad sp show --id "$GRAPH_APP_ID" --query id -o tsv)
+
+grant() {
+  local WORKFLOW="$1"; shift
+  local MI_ID
+  MI_ID=$(az resource show -g "$RG" -n "$WORKFLOW" --resource-type Microsoft.Logic/workflows --query identity.principalId -o tsv)
+  echo "$WORKFLOW -> $MI_ID"
+  for ROLE in "$@"; do
+    ROLE_ID=$(az ad sp show --id "$GRAPH_APP_ID" --query "appRoles[?value=='$ROLE' && contains(allowedMemberTypes, 'Application')].id | [0]" -o tsv)
+    EXISTS=$(az rest --method GET --url "https://graph.microsoft.com/v1.0/servicePrincipals/$MI_ID/appRoleAssignments" --query "length(value[?appRoleId=='$ROLE_ID'])" -o tsv)
+    if [ "$EXISTS" != "0" ]; then echo "  $ROLE already assigned"; continue; fi
+    az rest --method POST \
+      --url "https://graph.microsoft.com/v1.0/servicePrincipals/$MI_ID/appRoleAssignments" \
+      --headers "Content-Type=application/json" \
+      --body "{\"principalId\":\"$MI_ID\",\"resourceId\":\"$GRAPH_SP_ID\",\"appRoleId\":\"$ROLE_ID\"}" \
+      --output none && echo "  $ROLE granted"
+  done
+}
+
+grant "$MARK"   AuditLog.Read.All GroupMember.Read.All User.ReadWrite.All
+grant "$DELETE" GroupMember.Read.All User.ReadWrite.All
+
+echo "Waiting 2 minutes so the first token already carries the roles..."
+sleep 120
+
+for WORKFLOW in "$MARK" "$DELETE"; do
+  WF_ID=$(az resource show -g "$RG" -n "$WORKFLOW" --resource-type Microsoft.Logic/workflows --query id -o tsv)
+  az rest --method POST --url "https://management.azure.com$WF_ID/enable?api-version=2019-05-01" --output none && echo "$WORKFLOW enabled"
+done
+```
+
 `infra/main.json` is generated from `main.bicep`; do not edit it by hand. After
 changing a workflow or the Bicep, rebuild it with
 `az bicep build --file infra/main.bicep --outfile infra/main.json`;
