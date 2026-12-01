@@ -42,6 +42,28 @@ param newAccountGraceDays int = 30
 @description('Dry-run switch. true = report only, nothing is disabled or deleted. Keep true for the first run.')
 param reportOnly bool = true
 
+// Optional per-workflow overrides. Empty means "use reportOnly". deploy.sh and
+// deploy.ps1 set them on a redeploy without --report-only, so an update keeps
+// the value each workflow has now instead of falling back to true.
+@description('Optional. ReportOnly for the Mark workflow only: \'true\' or \'false\'. Leave empty to use reportOnly.')
+@allowed([
+  ''
+  'true'
+  'false'
+])
+param markReportOnly string = ''
+
+@description('Optional. ReportOnly for the Delete workflow only: \'true\' or \'false\'. Leave empty to use reportOnly.')
+@allowed([
+  ''
+  'true'
+  'false'
+])
+param deleteReportOnly string = ''
+
+var effectiveMarkReportOnly = empty(markReportOnly) ? reportOnly : bool(markReportOnly)
+var effectiveDeleteReportOnly = empty(deleteReportOnly) ? reportOnly : bool(deleteReportOnly)
+
 // Exclusion from the lifecycle is NOT a workflow parameter: it is enforced by
 // the "All Guests" dynamic group membership rule, which filters out users whose
 // extensionAttribute15 equals 'ExcludeFromLCM'. An excluded guest is never a
@@ -91,7 +113,7 @@ module markWorkflow 'modules/logic-app-workflow.bicep' = {
         value: newAccountGraceDays
       }
       ReportOnly: {
-        value: reportOnly
+        value: effectiveMarkReportOnly
       }
       BatchSize: {
         value: batchSize
@@ -116,7 +138,7 @@ module deleteWorkflow 'modules/logic-app-workflow.bicep' = {
         value: deletionThresholdDays
       }
       ReportOnly: {
-        value: reportOnly
+        value: effectiveDeleteReportOnly
       }
       BatchSize: {
         value: batchSize
@@ -143,5 +165,11 @@ output markPrincipalId string = markWorkflow.outputs.principalId
 @description('Managed identity object ID of the Delete workflow - needs the Graph app roles.')
 output deletePrincipalId string = deleteWorkflow.outputs.principalId
 
-@description('Effective dry-run state of both workflows.')
+@description('Value of the reportOnly parameter. Per-workflow values: markReportOnly, deleteReportOnly.')
 output reportOnly bool = reportOnly
+
+@description('Effective ReportOnly of the Mark workflow.')
+output markReportOnly bool = effectiveMarkReportOnly
+
+@description('Effective ReportOnly of the Delete workflow.')
+output deleteReportOnly bool = effectiveDeleteReportOnly

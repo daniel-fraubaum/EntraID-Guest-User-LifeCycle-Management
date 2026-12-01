@@ -52,7 +52,8 @@ param(
 
     [string] $ParametersFile,
 
-    # Dry-run switch. With -SkipInfra this updates ONLY the ReportOnly parameter
+    # Dry-run switch. Without it, a redeploy keeps the current value of each
+    # workflow. With -SkipInfra this updates ONLY the ReportOnly parameter
     # on the existing workflows and leaves the definitions untouched.
     [ValidateSet('true', 'false')]
     [string] $ReportOnly,
@@ -110,7 +111,7 @@ if ($Roles) {
     $DeleteRoles = $Roles
 }
 if ($Workflow -ne 'both' -and (-not $SkipInfra -or -not $ReportOnly)) {
-    throw '-Workflow mark|delete only applies together with -SkipInfra -ReportOnly. A full deployment always sets ReportOnly on both workflows.'
+    throw '-Workflow mark|delete only applies together with -SkipInfra -ReportOnly. A full deployment with -ReportOnly sets it on both workflows; without -ReportOnly it keeps the current values.'
 }
 
 function Write-Section { param([string] $Message) Write-Host "`n==> $Message" -ForegroundColor Cyan }
@@ -249,6 +250,36 @@ else {
         Write-Info "Redeploy: keeping workflow state $stateArg."
     }
 
+    # ReportOnly: an explicit -ReportOnly or a reportOnly in the parameters file
+    # wins. Otherwise a redeploy of v2 workflows keeps the value each one has now;
+    # without this, main.bicep's default (true) would silently switch a live
+    # workflow back to report-only. v1 workflows (no Finalize_* action) are not
+    # kept: an upgrade from v1 deliberately starts in report-only mode.
+    $fileReportOnly = $null
+    if ($ParametersFile -and $fileParameters -and $fileParameters.PSObject.Properties.Name -contains 'reportOnly') {
+        $fileReportOnly = [string] $fileParameters.reportOnly.value
+    }
+    $keepMarkReportOnly = $null
+    $keepDeleteReportOnly = $null
+    if (-not $FreshInstall -and -not $ReportOnly -and -not $fileReportOnly) {
+        foreach ($existingName in $existingNames) {
+            $currentJson = Invoke-WithRetry -Description "Reading ReportOnly of $existingName" `
+                -AzArgs @('resource', 'show', '--resource-group', $ResourceGroup, '--name', $existingName,
+                          '--resource-type', 'Microsoft.Logic/workflows',
+                          '--query', "{ro: properties.parameters.ReportOnly.value, finalizeMark: properties.definition.actions.Finalize_Affected_Users.type, finalizeDelete: properties.definition.actions.Finalize_Deleted_Users.type}", '-o', 'json')
+            if (-not $currentJson) { continue }
+            $currentInfo = ($currentJson -join "`n") | ConvertFrom-Json
+            if (-not $currentInfo.finalizeMark -and -not $currentInfo.finalizeDelete) { continue }
+            $currentReportOnly = ([string] $currentInfo.ro).Trim().ToLowerInvariant()
+            if ($currentReportOnly -notin 'true', 'false') { continue }
+            if ($existingName -match 'mark') { $keepMarkReportOnly = $currentReportOnly }
+            elseif ($existingName -match 'delete') { $keepDeleteReportOnly = $currentReportOnly }
+        }
+        $markText = if ($keepMarkReportOnly) { $keepMarkReportOnly } else { 'true, template default' }
+        $deleteText = if ($keepDeleteReportOnly) { $keepDeleteReportOnly } else { 'true, template default' }
+        Write-Info "Redeploy: keeping ReportOnly (Mark: $markText, Delete: $deleteText). Pass -ReportOnly to change it."
+    }
+
     $deployArgs = @(
         'deployment', 'group', 'create',
         '--resource-group', $ResourceGroup,
@@ -261,6 +292,8 @@ else {
     if ($EligibleGroupId)  { $deployArgs += @('--parameters', "eligibleForRemovalGroupId=$EligibleGroupId") }
     if ($ReportOnly)       { $deployArgs += @('--parameters', "reportOnly=$ReportOnly") }
     if ($stateArg)         { $deployArgs += @('--parameters', "workflowState=$stateArg") }
+    if ($keepMarkReportOnly)   { $deployArgs += @('--parameters', "markReportOnly=$keepMarkReportOnly") }
+    if ($keepDeleteReportOnly) { $deployArgs += @('--parameters', "deleteReportOnly=$keepDeleteReportOnly") }
 
     Write-Section 'Deploying main.bicep'
     az @deployArgs --output none

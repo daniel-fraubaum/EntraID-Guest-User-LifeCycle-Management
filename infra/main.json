@@ -5,7 +5,7 @@
     "_generator": {
       "name": "bicep",
       "version": "0.49.2.45890",
-      "templateHash": "5372365116609501190"
+      "templateHash": "1082529908483460135"
     },
     "description": "Entra ID guest user lifecycle management: two Consumption Logic Apps (Mark + Delete) with system-assigned managed identities."
   },
@@ -79,6 +79,30 @@
       "defaultValue": true,
       "metadata": {
         "description": "Dry-run switch. true = report only, nothing is disabled or deleted. Keep true for the first run."
+      }
+    },
+    "markReportOnly": {
+      "type": "string",
+      "defaultValue": "",
+      "allowedValues": [
+        "",
+        "true",
+        "false"
+      ],
+      "metadata": {
+        "description": "Optional. ReportOnly for the Mark workflow only: 'true' or 'false'. Leave empty to use reportOnly."
+      }
+    },
+    "deleteReportOnly": {
+      "type": "string",
+      "defaultValue": "",
+      "allowedValues": [
+        "",
+        "true",
+        "false"
+      ],
+      "metadata": {
+        "description": "Optional. ReportOnly for the Delete workflow only: 'true' or 'false'. Leave empty to use reportOnly."
       }
     },
     "batchSize": {
@@ -4285,6 +4309,8 @@
         }
       }
     },
+    "effectiveMarkReportOnly": "[if(empty(parameters('markReportOnly')), parameters('reportOnly'), bool(parameters('markReportOnly')))]",
+    "effectiveDeleteReportOnly": "[if(empty(parameters('deleteReportOnly')), parameters('reportOnly'), bool(parameters('deleteReportOnly')))]",
     "markDefinition": "[variables('$fxv#0')]",
     "deleteDefinition": "[variables('$fxv#1')]"
   },
@@ -4326,7 +4352,7 @@
                 "value": "[parameters('newAccountGraceDays')]"
               },
               "ReportOnly": {
-                "value": "[parameters('reportOnly')]"
+                "value": "[variables('effectiveMarkReportOnly')]"
               },
               "BatchSize": {
                 "value": "[parameters('batchSize')]"
@@ -4468,7 +4494,7 @@
                 "value": "[parameters('deletionThresholdDays')]"
               },
               "ReportOnly": {
-                "value": "[parameters('reportOnly')]"
+                "value": "[variables('effectiveDeleteReportOnly')]"
               },
               "BatchSize": {
                 "value": "[parameters('batchSize')]"
@@ -4623,9 +4649,23 @@
     "reportOnly": {
       "type": "bool",
       "metadata": {
-        "description": "Effective dry-run state of both workflows."
+        "description": "Value of the reportOnly parameter. Per-workflow values: markReportOnly, deleteReportOnly."
       },
       "value": "[parameters('reportOnly')]"
+    },
+    "markReportOnly": {
+      "type": "bool",
+      "metadata": {
+        "description": "Effective ReportOnly of the Mark workflow."
+      },
+      "value": "[variables('effectiveMarkReportOnly')]"
+    },
+    "deleteReportOnly": {
+      "type": "bool",
+      "metadata": {
+        "description": "Effective ReportOnly of the Delete workflow."
+      },
+      "value": "[variables('effectiveDeleteReportOnly')]"
     }
   }
 }
