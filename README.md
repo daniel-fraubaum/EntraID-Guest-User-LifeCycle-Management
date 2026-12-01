@@ -407,6 +407,18 @@ before the roles exist, the managed identity caches a token without them for up
 to ~24 hours and every run fails with `403`. Enabling therefore starts one
 report-only run of each app right away, which is expected.
 
+On a **redeploy** without `--report-only`, the scripts keep the `ReportOnly` value
+each workflow has now, so updating a live Mark app does not quietly switch it
+back to report-only. The script prints the values it keeps. Pass `--report-only`
+to set both explicitly, or use `--skip-infra --report-only ... --workflow ...`
+for one app. Upgrading from v1 is the exception: v1 workflows always start in
+report-only mode.
+
+Change `ReportOnly` with the script, not in the Logic App designer. The
+designer's **Parameters** pane edits the definition's default value, which the
+deployed value (the `parameters` block after the definition in code view)
+overrides.
+
 The two minutes cover directory replication, not Azure's managed identity token
 cache, which Microsoft documents at around 24 hours. A run shortly after the roles
 were assigned can therefore still get `403 Authorization_RequestDenied` for some
@@ -474,6 +486,7 @@ parameter. Defaults are safe: report-only, weekly, conservative thresholds.
 | `newAccountGraceDays` | `NewAccountGraceDays` | `30` | Mark | Minimum account age before a never-signed-in guest may be marked |
 | `deletionThresholdDays` | `DeletionThresholdDays` | `30` | Delete | Days after marking before deletion |
 | `reportOnly` | `ReportOnly` | `true` | Both | Dry run. Nothing is disabled or deleted while true |
+| `markReportOnly` / `deleteReportOnly` | `ReportOnly` | empty | Mark / Delete | Optional per-workflow override (`true` / `false`), empty means `reportOnly`. The deploy scripts set these on a redeploy so each workflow keeps its current value |
 | `batchSize` | `BatchSize` | `20` | Both | Users per Microsoft Graph `$batch` request, 1-100 |
 | `location` | n/a | resource group location | Both | Azure region |
 | `markWorkflowName` | n/a | `Logic-EntraIDGuestLCM-MarkGuestsEligibleforRemoval` | Mark | Logic App resource name |
@@ -953,7 +966,7 @@ Short version:
 
 - Redeploying with `infra/deploy.sh` **updates your existing Logic Apps in place.** The managed identity object IDs are preserved, so the Graph app roles you already granted stay valid, and run history is kept.
 - Everything previously hardcoded in the workflow JSON is now a deployment parameter. The one rename is `Threshold` to `InactivityThresholdDays`.
-- `ReportOnly` is reset to `true` on redeploy unless you pass `--report-only false`. That is deliberate: validate the new marking conditions before letting them act.
+- `ReportOnly` is reset to `true` when you redeploy over **v1** workflows, unless you pass `--report-only false`. That is deliberate: validate the new marking conditions before letting them act. (Redeploys over v2 workflows keep their current value.)
 - The Graph app roles are now listed per identity. Your existing identities keep the extra v1 roles (`User.EnableDisableAccount.All` on Mark, `User.DeleteRestore.All` on Delete) until you run `./infra/deploy.sh --resource-group RG --skip-infra --prune-roles`.
 - ⚠️ **v1 misclassified every successful disable as an error.** Graph returns `204` for `PATCH /users/{id}` and v1 checked for `200`, so v1 runs with `ReportOnly = false` reported `accountsDisabled: 0`, terminated as Failed with an empty error message, produced no report, and stopped after the first batch. **Accounts were still disabled correctly** - only the classification was wrong. Details and what to do about your v1 history are in the migration note.
 - ⚠️ **Because v1 stopped after the first batch, you probably have a backlog.** The first v2 run processes **the entire backlog in one execution**, so the totals will likely be many times your familiar weekly numbers. That is the v1 bug being corrected, not a v2 error. Run with `ReportOnly = true`, review the totals, and only then enable enforcement. Adjusting `DeletionThresholdDays` is **not** the lever; reviewing the report is.

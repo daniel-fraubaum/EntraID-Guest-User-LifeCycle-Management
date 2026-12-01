@@ -4,6 +4,16 @@ All notable changes to this project will be documented in this file.
 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
+## [2.0.2] - 2026-12-01
+
+### Fixed
+
+- **A redeploy switched live workflows back to report-only.** A full deployment without `--report-only` / `-ReportOnly` passed nothing, so `main.bicep` applied its default `reportOnly = true` to both workflows. Found after the 2.0.1 update put a live Mark app back into report-only mode. `main.bicep` has two optional per-workflow overrides, `markReportOnly` and `deleteReportOnly` (`''`, `'true'`, `'false'`; empty means `reportOnly`). On a redeploy without an explicit value both scripts read the current `ReportOnly` of each v2 workflow, pass it through and print it. An explicit flag or a `reportOnly` in the parameters file still wins. Workflows still on v1 (no `Finalize_*` action) are not kept, so an upgrade from v1 still starts in report-only mode as documented. The template stays on the classic ARM format (no nullable parameters), so Deploy to Azure is unaffected.
+
+### Documentation
+
+- README and `docs/deployment.md`: redeploy behaviour for `ReportOnly`, new parameters, and why changing `ReportOnly` in the designer's Parameters pane has no effect (it edits the definition default, which the deployed value overrides).
+
 ## [2.0.1] - 2026-11-30
 
 Found in the first production deployment: a report-only run where 149 of 326
