@@ -272,6 +272,20 @@ the definition round-tripped unchanged and the managed identity preserved. This
 does not fire the trigger. Without `--skip-infra`, `--report-only` is passed to
 the Bicep deployment instead and always applies to both workflows.
 
+A full redeploy **without** `--report-only` keeps the current `ReportOnly` of
+each v2 workflow: the script reads it and passes it as `markReportOnly` /
+`deleteReportOnly`, and prints what it kept. Without that, the template default
+(`true`) would switch a live workflow back to report-only on every update. A
+`reportOnly` in `--parameters-file` counts as explicit and wins (the sample
+`main.parameters.json` sets `true`, so remove it from your copy if you want the
+current values kept). Workflows still on v1 are not kept: an upgrade from v1
+starts in report-only mode on purpose.
+
+Do not change `ReportOnly` in the Logic App designer. Its **Parameters** pane
+edits the definition's default value, and the deployed value in the
+`parameters` block after the definition overrides it. The script changes the
+deployed value.
+
 ---
 
 ## First run: keep ReportOnly = true
@@ -384,6 +398,7 @@ Set on `infra/main.bicep`; each is passed through to the corresponding workflow 
 | `deletionThresholdDays` | `DeletionThresholdDays` | `30` | Delete | Days after marking before deletion |
 | `newAccountGraceDays` | `NewAccountGraceDays` | `30` | Mark | Minimum account age before a never-signed-in guest may be marked. **Additional** to `inactivityThresholdDays`, not a replacement |
 | `reportOnly` | `ReportOnly` | `true` | Both | Dry run. Nothing is disabled or deleted while true |
+| `markReportOnly` / `deleteReportOnly` | `ReportOnly` | empty | Mark / Delete | Optional per-workflow override (`'true'` / `'false'`); empty means `reportOnly`. Set by the scripts on a redeploy to keep each workflow's current value |
 | `batchSize` | `BatchSize` | `20` | Both | Users per Graph `$batch` request (1-100) |
 | `workflowState` | - | `Disabled` | Both | Whether the weekly schedule is armed. Disabled by default for portal deployments; the scripts pass `Disabled` on a fresh install (then enable after the roles) and the current state on a redeploy. A value in `--parameters-file` wins |
 
@@ -478,6 +493,7 @@ a failure reaches someone instead of waiting in the run history.
 | `Managed identity … is not visible in the directory yet` | Identity has not replicated within 5 × 15 s | Wait a few minutes, re-run with `--skip-infra` |
 | Report shows every guest as never-signed-in | `signInActivity` is absent - missing P1/P2 license or `AuditLog.Read.All` | Verify tenant licensing, then confirm the role assignment on **both** identities |
 | `totalMembersFound: 0` | Group ID wrong, group empty, or `GroupMember.Read.All` missing | Check the object ID; confirm membership in the Portal; re-run role assignment |
+| `ReportOnly` changed in the designer has no effect, or is `true` again after an update | The designer's Parameters pane sets the definition default, which the deployed value overrides; before 2.0.2 a full redeploy also reset it to `true` | `./infra/deploy.sh --resource-group RG --skip-infra --report-only false --workflow mark` |
 | Users marked but never deleted | Delete workflow still in report-only, grace period not elapsed, or the user is not in the Eligible group | Check `ReportOnly`, `extensionAttribute15` age vs `deletionThresholdDays`, and that `accountEnabled = false` |
 | Guests marked `reasonCode: expiry` unexpectedly | `extensionAttribute13` holds historical dates, e.g. from a backfill | Inspect the `accessExpiredOn` values in the report; clear or correct the attribute before leaving report-only |
 | A guest with an expiry date in the past is **not** marked | Value is not a parseable `yyyy-MM-dd`, or the guest already matched `inactivity` / `never-signed-in` in the same run | Check the exact attribute value; the three reasons are exclusive, so a guest already marked for another reason will not also appear as `expiry` |
