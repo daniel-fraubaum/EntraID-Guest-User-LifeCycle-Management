@@ -79,7 +79,8 @@ Options:
   --location REGION            Region for the resource group (default: westeurope).
   --subscription ID            Subscription to deploy into (default: current).
   --parameters-file PATH       Bicep parameters file; supplies/overrides group IDs.
-  --report-only true|false     Dry-run switch. With --skip-infra this updates ONLY
+  --report-only true|false     Dry-run switch. Without it, a redeploy keeps the
+                               current value of each workflow. With --skip-infra this updates ONLY
                                the ReportOnly parameter on the existing workflows
                                and leaves the definitions untouched.
   --workflow mark|delete|both  Which workflow --skip-infra --report-only updates
@@ -141,7 +142,7 @@ case "$report_only_target" in
   *) die "--workflow must be mark, delete or both (got: '${report_only_target}')." ;;
 esac
 if [[ $report_only_target != 'both' && ( $skip_infra != true || -z $report_only ) ]]; then
-  die '--workflow mark|delete only applies together with --skip-infra --report-only. A full deployment always sets ReportOnly on both workflows.'
+  die '--workflow mark|delete only applies together with --skip-infra --report-only. A full deployment with --report-only sets it on both workflows; without --report-only it keeps the current values.'
 fi
 command -v az >/dev/null || die 'az CLI not found. See https://learn.microsoft.com/cli/azure/install-azure-cli'
 command -v jq >/dev/null || die 'jq not found. Install jq (it is preinstalled in Azure Cloud Shell).'
@@ -259,6 +260,37 @@ else
     info "Redeploy: keeping workflow state ${state_arg}."
   fi
 
+  # ReportOnly: an explicit --report-only or a reportOnly in the parameters file
+  # wins. Otherwise a redeploy of v2 workflows keeps the value each one has now;
+  # without this, main.bicep's default (true) would silently switch a live
+  # workflow back to report-only. v1 workflows (no Finalize_* action) are not
+  # kept: an upgrade from v1 deliberately starts in report-only mode.
+  file_report_only=''
+  if [[ -n $parameters_file ]]; then
+    file_report_only="$(jq -r '.parameters.reportOnly.value // empty' "$parameters_file" | tr -d '\r')"
+  fi
+  keep_mark_report_only=''
+  keep_delete_report_only=''
+  if [[ $fresh_install == false && -z $report_only && -z $file_report_only ]]; then
+    while IFS= read -r existing_name; do
+      [[ -n $existing_name ]] || continue
+      current_info="$(az resource show --resource-group "$resource_group" --name "$existing_name" \
+        --resource-type 'Microsoft.Logic/workflows' \
+        --query "{ro: properties.parameters.ReportOnly.value, finalizeMark: properties.definition.actions.Finalize_Affected_Users.type, finalizeDelete: properties.definition.actions.Finalize_Deleted_Users.type}" -o json </dev/null 2>/dev/null || true)"
+      [[ -n $current_info ]] || continue
+      [[ "$(jq -r '(.finalizeMark // .finalizeDelete) != null' <<<"$current_info" 2>/dev/null)" == 'true' ]] || continue
+      current_report_only="$(jq -r '.ro | tostring' <<<"$current_info" 2>/dev/null | tr '[:upper:]' '[:lower:]')"
+      [[ $current_report_only == 'true' || $current_report_only == 'false' ]] || continue
+      if [[ $existing_name =~ [Mm]ark ]]; then
+        keep_mark_report_only="$current_report_only"
+      elif [[ $existing_name =~ [Dd]elete ]]; then
+        keep_delete_report_only="$current_report_only"
+      fi
+    done < <(az resource list --resource-group "$resource_group" --resource-type 'Microsoft.Logic/workflows' \
+               --query '[].name' -o tsv 2>/dev/null | tr -d '\r')
+    info "Redeploy: keeping ReportOnly (Mark: ${keep_mark_report_only:-true, template default}, Delete: ${keep_delete_report_only:-true, template default}). Pass --report-only to change it."
+  fi
+
   deploy_args=(
     --resource-group "$resource_group"
     --name "$deployment_name"
@@ -270,6 +302,8 @@ else
   [[ -n $eligible_group_id ]]   && deploy_args+=(--parameters "eligibleForRemovalGroupId=${eligible_group_id}")
   [[ -n $report_only ]]         && deploy_args+=(--parameters "reportOnly=${report_only}")
   [[ -n $state_arg ]]           && deploy_args+=(--parameters "workflowState=${state_arg}")
+  [[ -n $keep_mark_report_only ]]   && deploy_args+=(--parameters "markReportOnly=${keep_mark_report_only}")
+  [[ -n $keep_delete_report_only ]] && deploy_args+=(--parameters "deleteReportOnly=${keep_delete_report_only}")
 
   log 'Deploying main.bicep'
   az deployment group create "${deploy_args[@]}" --output none
